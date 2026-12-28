@@ -1,4 +1,5 @@
 import { pool } from "../db/pool";
+import { createHash } from "node:crypto";
 
 export class WalletError extends Error {
   constructor(public status: number, message: string) {
@@ -20,11 +21,31 @@ export async function moveMoney({ type, userId, key, fromId, toId, amount }: Mov
   try {
     await client.query("BEGIN");
 
+        const hash = createHash("sha256")
+      .update(JSON.stringify([type, fromId, toId, amount]))
+      .digest("hex");
+
+    // If another request holds this key, this waits for it to finish
     const tx = await client.query(
-      `INSERT INTO transactions (type, initiated_by, idempotency_key)
-       VALUES ($1, $2, $3) RETURNING id`,
-      [type, userId, key]
+      `INSERT INTO transactions (type, initiated_by, idempotency_key, request_hash)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (initiated_by, idempotency_key) DO NOTHING
+       RETURNING id`,
+      [type, userId, key, hash]
     );
+
+    if (!tx.rows[0]) {
+      const old = await client.query(
+        `SELECT id, request_hash FROM transactions
+         WHERE initiated_by = $1 AND idempotency_key = $2`,
+        [userId, key]
+      );
+      if (old.rows[0].request_hash !== hash) {
+        throw new WalletError(422, "Idempotency key reused with a different request");
+      }
+      await client.query("COMMIT");
+      return { transactionId: old.rows[0].id, replayed: true };
+    }
     const txId = tx.rows[0].id;
 
     // Lock both accounts, always in ID order, to prevent deadlocks
@@ -47,12 +68,9 @@ export async function moveMoney({ type, userId, key, fromId, toId, amount }: Mov
     await client.query("UPDATE accounts SET balance = balance + $1 WHERE id = $2", [amount, toId]);
 
     await client.query("COMMIT");
-    return { transactionId: txId };
+    return { transactionId: txId, replayed: false };
   } catch (err) {
     await client.query("ROLLBACK");
-    if ((err as { code?: string }).code === "23505") {
-      throw new WalletError(409, "Idempotency key already used");
-    }
     throw err;
   } finally {
     client.release();

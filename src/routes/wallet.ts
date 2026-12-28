@@ -1,8 +1,9 @@
-import { Request, Router } from "express";
+import { Request, Response, Router } from "express";
 import { z } from "zod";
 import { pool } from "../db/pool";
 import { requireAuth } from "../middleware/auth";
 import { moveMoney, WalletError } from "../services/ledger";
+
 
 export const walletRouter = Router();
 walletRouter.use(requireAuth);
@@ -25,6 +26,11 @@ function parse<T>(schema: z.ZodType<T>, body: unknown): T {
   return result.data;
 }
 
+function send(res: Response, result: { transactionId: string; replayed: boolean }) {
+  if (result.replayed) res.set("Idempotent-Replayed", "true");
+  res.status(201).json({ transactionId: result.transactionId });
+}
+
 async function accountOf(userId: string): Promise<string> {
   const r = await pool.query("SELECT id FROM accounts WHERE user_id = $1", [userId]);
   if (!r.rows[0]) throw new WalletError(404, "Account not found");
@@ -42,7 +48,7 @@ walletRouter.post("/topup", async (req, res) => {
     type: "topup", userId, key, amount: body.amount,
     fromId: system.rows[0].id, toId: await accountOf(userId),
   });
-  res.status(201).json(result);
+  send(res, result);
 });
 
 walletRouter.post("/transfer", async (req, res) => {
@@ -62,7 +68,7 @@ walletRouter.post("/transfer", async (req, res) => {
     type: "transfer", userId, key, amount: body.amount,
     fromId: await accountOf(userId), toId: to.rows[0].id,
   });
-  res.status(201).json(result);
+  send(res, result);
 });
 
 walletRouter.get("/transactions", async (_req, res) => {
