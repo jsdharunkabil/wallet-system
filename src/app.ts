@@ -3,8 +3,10 @@ import { pool } from "./db/pool";
 import { authRouter } from "./routes/auth";
 import { requireAuth } from "./middleware/auth";
 import { walletRouter } from "./routes/wallet";
+import { rateLimit } from "express-rate-limit";
 
 export const app = express();
+app.set("trust proxy", 1);
 app.use(express.json());
 
 app.get("/health", async (_req, res) => {
@@ -12,7 +14,12 @@ app.get("/health", async (_req, res) => {
   res.json({ status: "ok" });
 });
 
-app.use("/auth", authRouter);
+const authLimiter = rateLimit({
+   windowMs: 15 * 60 * 1000,
+  limit: 10,
+  skipSuccessfulRequests: true,
+});
+app.use("/auth", authLimiter, authRouter);
 app.use("/wallet", walletRouter);
 
 app.get("/me", requireAuth, async (_req, res) => {
